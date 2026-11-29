@@ -117,15 +117,35 @@ test('warning and error markers are kept, other ansi forms are stripped', () => 
   assert.deepStrictEqual(out.steps[0].lines, ['##[warning]disk almost full', '##[error]boom', 'xy']);
 });
 
-test('a 5 MB log is cleaned in well under a second', () => {
+// A 5 MB log is cleaned in time linear in its size: a log four times as long takes about four times as long, never
+// sixteen (a quadratic walk). No wall-clock bound, which a loaded machine failed (the countinghouse testing rule: never
+// depend on wall-clock timing). The two sizes are timed interleaved, small then large, five times each after a
+// warm-up on the small one, and the fastest of each is taken, so load that lands on one run never decides the ratio.
+// Linear is about 4, a little more for the larger log's allocation; under 7 fails a quadratic walk (16) and a quadratic
+// part 1.5 times as costly as the linear part at 60,000 lines.
+// The test's own timeout (60 s) is the loose ceiling that still fails a runaway that is linear (catastrophic per line).
+test('a 5 MB log is cleaned in time linear in its size: four times the lines, under seven times the time', {timeout: 60000}, () => {
   const line = '2026-11-11T19:00:11.1066192Z \x1b[36mmodule ok\x1b[0m: something happened at step 42 with value 0x1f2e3d';
-  const text = [...header('npm test'), ...Array(60000).fill(line)].join('\n');
-  assert.ok(text.length > 5e6);
-  const start = Date.now();
-  const out = cleanLog(text);
-  const ms = Date.now() - start;
-  assert.strictEqual(out.kept, 60000);
-  assert.ok(ms < 3000, `took ${ms} ms`); // generous: shared CI runners
+  const textOf = (n) => [...header('npm test'), ...Array(n).fill(line)].join('\n');
+  const small = textOf(15000);
+  const large = textOf(60000);
+  assert.ok(large.length > 5e6, 'the larger log, the one timed, is over 5 MB');
+  const once = (text, n) => {
+    const start = process.hrtime.bigint();
+    const out = cleanLog(text);
+    const ns = Number(process.hrtime.bigint() - start);
+    assert.strictEqual(out.kept, n);
+    return ns;
+  };
+  for (let i = 0; i < 5; i++) once(small, 15000);   // (warmed up on the small input itself: compiled and settled)
+  let fastSmall = Infinity;
+  let fastLarge = Infinity;
+  for (let i = 0; i < 5; i++) {
+    fastSmall = Math.min(fastSmall, once(small, 15000));
+    fastLarge = Math.min(fastLarge, once(large, 60000));
+  }
+  const ratio = fastLarge / fastSmall;
+  assert.ok(ratio < 7, `60,000 lines took ${ratio.toFixed(2)} times as long as 15,000 (linear is about 4)`);
 });
 
 test('handler wraps cleanLog and refuses a non-string', async () => {
